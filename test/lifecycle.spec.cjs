@@ -234,6 +234,37 @@ test.describe('Issue 2: hide requested during a cancelled show', () => {
   });
 });
 
+test.describe('Reopening right after closing (patch 9)', () => {
+  // The content refresh that follows 'hidden' runs 100 ms later. Bootstrap's setContent() on an open
+  // popover shows it again, and that show's completion closes it, so a calendar reopened within that
+  // window used to close itself.
+  for (const gap of [0, 50]) {
+    test(`a calendar reopened ${gap} ms after choosing a day stays open and shows the new day`, async ({ page }) => {
+      await makeReady(page, 'a');
+      await openAndWait(page, 'a');
+      await page.evaluate(gap => new Promise(resolve => {
+        document.getElementById('a').addEventListener('hidden.bs.popover', () => setTimeout(() => {
+          T.log.a = [];
+          T.instance('a').show();
+          resolve();
+        }, gap), { once: true });
+        T.tip('a').querySelector('td[data-day][data-number="14040710"]').click();
+      }), gap);
+      await page.waitForFunction(() => T.log.a.includes('shown'));
+      // Past the refresh and a full hide transition.
+      await page.waitForTimeout(500);
+      expect(await page.evaluate(() => T.log.a.filter(e => !e.startsWith('change:')))).toEqual(['show', 'shown']);
+      await expect(page.locator('.mds-bs-persian-datetime-picker-popover.show')).toHaveCount(1);
+      expect(await page.evaluate(() => !!T.tip('a').querySelector('td[data-number="14040710"][data-mds-dtp-selected-day]'))).toBe(true);
+      // The refreshed calendar still works: choosing another day writes it and closes the calendar.
+      await page.evaluate(() => T.tip('a').querySelector('td[data-day][data-number="14040712"]').click());
+      await page.waitForFunction(() => document.getElementById('a_value').value === '2025-10-04');
+      await page.waitForFunction(() => T.log.a.includes('hidden'));
+      expect(await errors(page)).toEqual([]);
+    });
+  }
+});
+
 test.describe('Issue 3: disposing a modal-mode picker', () => {
   async function modalReady(page, id, options = {}) {
     await page.evaluate(({ id, options, show }) => {

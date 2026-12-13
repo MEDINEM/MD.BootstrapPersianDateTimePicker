@@ -5,7 +5,7 @@
 Maintained by **Mehdi** ([@MEDINEM](https://github.com/MEDINEM)).
 Repository: https://github.com/MEDINEM/MD.BootstrapPersianDateTimePicker
 
-This edition is version `5.0.1+rased.2`. It fixes transition-safe updates, clean disposal,
+This edition is version `5.0.1+rased.3`. It fixes transition-safe updates, clean disposal,
 listener lifecycle, focus inside modals and offcanvas, and keyboard handling, and every fix is
 covered by a cross-browser regression suite. [RASED_PATCHES.md](RASED_PATCHES.md) lists each
 fix with its test.

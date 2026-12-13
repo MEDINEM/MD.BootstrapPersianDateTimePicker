@@ -1957,6 +1957,22 @@ data-bs-toggle="dropdown" aria-expanded="false">
           this.contentTimer = setTimeout(setContent, 100);
           return;
         }
+        // تقویم پیش از اجرای این تازه‌سازی دوباره باز شده است (مثلا کمتر از 100 میلی‌ثانیه بعد از بسته شدن).
+        // setContent روی پاپ‌آور باز آن را دوباره show می‌کند و callback پایان آن، چون پرچم hover بوت استرپ
+        // false است، پاپ‌آور را می‌بندد؛ پس محتوای پاپ‌آور باز همین‌جا عوض می‌شود. محتوای ذخیره شده‌ی
+        // پاپ‌آور در hidden بعدی تازه می‌شود
+        if (this.phase === 'shown') {
+          const tip = this.getPickerContainer();
+          const header = tip?.querySelector('.popover-header');
+          const body = tip?.querySelector('.popover-body');
+          if (tip == null || header == null || body == null) return;
+          this.detachContainerEvents(tip);
+          header.innerHTML = dtpInlineHeader;
+          body.innerHTML = calendarHtml;
+          this.enableEvents();
+          popover.update();
+          return;
+        }
         popover.setContent({
           '.popover-header': dtpInlineHeader,
           '.popover-body': calendarHtml
