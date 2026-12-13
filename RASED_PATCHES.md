@@ -9,13 +9,13 @@ npm package is published from it.
 | Baseline | tag `v5.0.1`, commit `fb64e19e068237e21a2764d7714b68dffcdc2ca2` (release published 2026-09-06) |
 | Fork | https://github.com/MEDINEM/MD.BootstrapPersianDateTimePicker |
 | Branch | `codex/rased-datepicker-fixes` |
-| Version string | `5.0.1+rased.1` (semver build metadata: same release, local patches) |
+| Version string | `5.0.1+rased.2` (semver build metadata: same release, local patches) |
 | License | MIT, as declared by upstream `package.json`; the upstream banner is kept in every build |
 
 ## Patches
 
-Every fix has a regression in `test/picker.spec.cjs` that fails on the unmodified v5.0.1
-build. Run the suite against the upstream files to see it (see **Checking a patch** below).
+Every fix has a regression in `test/picker.spec.cjs` (patches 1–7) or `test/lifecycle.spec.cjs`
+(patch 8) that fails on the unmodified v5.0.1 build. Run the suite against the upstream files to see it (see **Checking a patch** below).
 
 1. **Rebuilding during a Bootstrap transition.** `setDate`, `clearDate` and `updateOptions`
    rebuilt the picker 100ms later with `Popover.dispose()`, even while the popover was still
@@ -65,6 +65,32 @@ build. Run the suite against the upstream files to see it (see **Checking a patc
    Found in Rased on 2026-12-09 (a date filter that closed itself on the second opening).
    Test: *a calendar closed while it was still opening opens and stays open next time*.
 
+8. **Lifecycle rework submitted upstream (`5.0.1+rased.2`).** The source is now the one in
+   upstream PR [#337](https://github.com/Mds92/MD.BootstrapPersianDateTimePicker/pull/337)
+   (fork branch `fix/datepicker-lifecycle-and-bootstrap-compatibility`, commit `071dfc2`), which
+   reworks patches 1–7 after the maintainer's review of #336 and fixes what that review and new
+   adversarial tests found:
+   - Listeners are removed at `hidden` even though Bootstrap has already dropped
+     `aria-describedby` by then (the picker remembers the popover it attached to).
+   - A hide requested during a `show` that is then cancelled no longer closes the next opening.
+   - `dispose()` of an open modal-mode picker closes the modal first, so the page is not left
+     scroll-locked with a backdrop; the modal's `hide`/`hidden` fire.
+   - Re-creating a picker on a field whose old popover is still animating waits for that
+     animation instead of never opening.
+   - A content refresh during a reopen no longer leaves Bootstrap a callback that throws
+     (`_isWithActiveTrigger`) after `dispose()`.
+   - `updateOptions({ modalMode: false })` removes the old modal; modal disposal leaves no empty
+     wrapper `<div>`.
+   - `change` is dispatched only when the target's value really changes. Rebuilds,
+     `updateOptions`, `setDate` with the same date and building a picker on a field that already
+     holds its value no longer dispatch it.
+   - `MdsPersianTimePicker` calls `onChange` once per new value.
+   - Disposing an open popover removes the `aria-describedby` that `Popover.dispose()` leaves.
+   - `toggle()` follows the picker's own state and works in modal mode. After `dispose()`,
+     `show()`, `updateOption(s)`, `enable()` and `disable()` do nothing.
+   Tests: `test/lifecycle.spec.cjs` (43 tests, plus seeded random open/close/update/dispose
+   sequences with `ADV_SEEDS`).
+
 Guards that pass on both builds and must keep passing: Nowruz and leap Esfand conversion and
 month length in six time zones (Tehran, UTC, Tokyo, Los Angeles, UTC+14, UTC−11), linked
 from/to restrictions, min/max limits, the year list Cancel button inside a form, a picker in a
@@ -92,14 +118,15 @@ the sources, are identical on Windows and Linux. CI fails if the committed `dist
 
 ## Built files
 
-SHA-256 of `dist/` as built on 2026-12-09 from commit `d519312` (patch 7; the
-CSS is unchanged since `553d677`). CI rebuilds on Linux and fails if the JS or CSS differ.
+SHA-256 of `dist/` as built on 2026-12-13 for `5.0.1+rased.2` (patch 8; the commit that sets
+that version). The CSS differs from `5.0.1+rased.1` only in its banner. CI rebuilds on Linux and
+fails if the JS or CSS differ.
 
 | File | SHA-256 |
 | --- | --- |
-| `mds.bs.datetimepicker.js` | `30ad43d9986990aaf9451990d7f90f66c9b094aa6bd69e46bdd9e92624344611` |
-| `mds.bs.datetimepicker.js.map` | `705f191bcbd1e3173ee1770710c82485de8d793f0f0def04715c00cbd395ae3b` |
-| `mds.bs.datetimepicker.style.css` | `3a6d67d6b00a7b5381ef49755b6c3db58f39f005d0e1da258a6a254e95725838` |
+| `mds.bs.datetimepicker.js` | `e9e5b91ca3cb226183af49ed5907776d24b2b7acddc0b09985e1698d06be4be0` |
+| `mds.bs.datetimepicker.js.map` | `1fb79d82cebea7c99538cdb540d8bff00adf98177645de3060a0c8417f98c407` |
+| `mds.bs.datetimepicker.style.css` | `a497610ad48dc6b079340cd9ffdd1a1bdbd8c32ee4a63c1db9debd0e48b2abe4` |
 | `mds.bs.datetimepicker.style.css.map` | `1829e63a6f5018845bcfbc51f6331624954adaefcb2c0bc7edd082b8de459f5f` |
 
 The source maps reference only `webpack://md.bootstrappersiandatetimepicker/...` paths and embed

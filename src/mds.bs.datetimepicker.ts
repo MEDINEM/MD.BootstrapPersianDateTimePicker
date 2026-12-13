@@ -25,8 +25,12 @@ export class MdsPersianDateTimePicker {
     // ساختن دوباره‌ی تقویم روی همان المان، نمونه‌ی قبلی را از بین می‌برد؛
     // در غیر این صورت نمونه‌ی قبلی با شنونده‌ها و تایمرهایش فعال می‌ماند
     const previousGuid = element.getAttribute('data-mds-dtp-guid');
-    if (previousGuid)
-      MdsPersianDateTimePickerData.get(previousGuid)?.dispose();
+    const previous = previousGuid ? MdsPersianDateTimePickerData.get(previousGuid) : null;
+    previous?.dispose();
+    // اگر پاپ‌آور نمونه‌ی قبلی (چه همین‌جا و چه قبلا با dispose() از بین رفته) هنوز در میانه‌ی انیمیشن است،
+    // نمونه‌ی جدید تا پایان dispose آن ساخته نمی‌شود؛ در غیر این صورت هر دو Popover روی یک المان هستند و
+    // رویدادهای پاپ‌آور قبلی وضعیت نمونه‌ی جدید را عوض می‌کنند
+    this.predecessor = MdsPersianDateTimePicker.settlingInstances.get(element) ?? null;
 
     this.guid = MdsPersianDateTimePicker.newGuid();
     this.element = element;
@@ -452,7 +456,14 @@ data-bs-toggle="dropdown" aria-expanded="false">
   private disposed = false;
   private disposeWhenSettled = false;
   private documentEventsEnabled = false;
+  // المانی که شنونده‌های تکس‌باکس ساعت و روزها روی محتوای آن ثبت شده‌اند. نگه داشته می‌شود چون Bootstrap
+  // ویژگی aria-describedby را قبل از رویداد hidden حذف می‌کند و دیگر نمی‌توان پاپ‌آور را از روی آن پیدا کرد
+  private eventsContainer: Element | null = null;
   private offcanvasElement: Element | null = null;
+  // نمونه‌ی قبلی روی همین المان که dispose آن تا پایان انیمیشن به تعویق افتاده است، و کاری که بعد از آن انجام می‌شود
+  private predecessor: MdsPersianDateTimePicker | null = null;
+  private static settlingInstances = new WeakMap<Element, MdsPersianDateTimePicker>();
+  private afterDispose: (() => void) | null = null;
 
   // #endregion
 
@@ -509,6 +520,13 @@ data-bs-toggle="dropdown" aria-expanded="false">
   }
   private rebuild(): void {
     if (this.disposed) return;
+    if (this.predecessor != null) {
+      if (this.predecessor.disposeWhenSettled) {
+        this.predecessor.afterDispose = () => this.rebuild();
+        return;
+      }
+      this.predecessor = null;
+    }
     const setting = this.setting;
     if (this.phase === 'showing' || this.phase === 'hiding') {
       // بعد از پایان انیمیشن (رویداد shown یا hidden) دوباره ساخته می‌شود
@@ -596,10 +614,18 @@ data-bs-toggle="dropdown" aria-expanded="false">
     }
     this.offcanvasElement?.removeEventListener('hide.bs.offcanvas', this.dialogHideEvent);
     this.offcanvasElement = null;
-    if (this.bsPopover != null)
+    if (this.bsPopover != null) {
+      // Popover.dispose() روی پاپ‌آور باز، tip را حذف می‌کند ولی aria-describedby را روی المان باقی می‌گذارد
+      const describedBy = this.element.getAttribute('aria-describedby');
       this.bsPopover.dispose();
+      if (describedBy && this.element.getAttribute('aria-describedby') === describedBy && document.getElementById(describedBy) == null)
+        this.element.removeAttribute('aria-describedby');
+    }
     if (this.bsModal != null)
       this.bsModal.dispose();
+    // مدالی که از حالت modalMode قبلی مانده (مثلا بعد از updateOptions({ modalMode: false }))
+    if (!this.setting.modalMode)
+      this.getModal()?.remove();
     this.element.removeEventListener('click', this.showPopoverEvent, true);
     this.bsPopover = null;
     this.bsModal = null;
@@ -607,24 +633,46 @@ data-bs-toggle="dropdown" aria-expanded="false">
   }
   private trackTransition = (e: Event): void => {
     if (e.target !== this.element && e.target !== this.getModal()) return;
+    // رویدادهای پاپ‌آوری که متعلق به این نمونه نیست (مثلا نمونه‌ی قبلی روی همین المان)
+    if (e.target === this.element && this.bsPopover == null) return;
     const previous = this.phase;
     const type = e.type.split('.')[0];
     this.phase = type == 'show' ? 'showing' : type == 'shown' ? 'shown' : type == 'hide' ? 'hiding' : 'hidden';
     if (type == 'show' || type == 'hide') {
       // کلیک روی روزها از شروع باز شدن پذیرفته می‌شود، نه بعد از پایان انیمیشن
       if (type == 'show') this.enableEvents();
-      // اگر رویداد لغو شود، انیمیشنی شروع نشده است
+      // اگر رویداد لغو شود (یا پاپ‌آور المانی را که در صفحه نیست نشان ندهد) انیمیشنی شروع نشده و رویداد
+      // shown یا hidden هم نمی‌آید؛ پس هر کاری که منتظر پایان این انیمیشن بود همین‌جا تعیین تکلیف می‌شود
+      const target = <Element>e.target;
       queueMicrotask(() => {
-        if (!e.defaultPrevented || this.phase != (type == 'show' ? 'showing' : 'hiding')) return;
+        const notStarted = e.defaultPrevented || (type == 'show' && target === this.element && !target.isConnected);
+        if (!notStarted || this.phase != (type == 'show' ? 'showing' : 'hiding')) return;
         this.phase = previous;
-        if (type == 'show') this.disableEvents();
+        // setContent بوت استرپ پاپ‌آور باز را حذف و دوباره show می‌کند؛ اگر آن show لغو شود پاپ‌آوری نمانده است
+        if (type == 'show' && previous == 'shown' && this.bsPopover != null && this.getPickerContainer() == null)
+          this.phase = 'hidden';
+        if (type == 'show') {
+          this.disableEvents();
+          // بستنی که در میانه‌ی همین باز شدن درخواست شده بود دیگر معنا ندارد؛ وگرنه باز شدن بعدی
+          // بلافاصله بعد از shown بسته می‌شد
+          this.hidePending = false;
+        } else {
+          // تقویم باز مانده است؛ نمایشی که در میانه‌ی بسته شدن درخواست شده بود انجام شده به حساب می‌آید.
+          // بازسازی معوق (rebuildPending) بعد از بسته شدن واقعی تقویم انجام می‌شود
+          this.showPending = false;
+        }
+        if (this.disposeWhenSettled) {
+          // لغو hide مدال در میانه‌ی dispose: مدال باز می‌ماند و dispose بعد از بسته شدن واقعی آن کامل می‌شود
+          if (type == 'show' || this.bsModal == null)
+            this.settleDispose();
+        } else if (type == 'show' && this.rebuildPending) {
+          this.rebuild();
+        }
       });
       return;
     }
     if (this.disposeWhenSettled) {
-      this.disposeWhenSettled = false;
-      this.teardownBootstrap();
-      this.finishDispose();
+      this.settleDispose();
       return;
     }
     if (type == 'shown' && this.hidePending) {
@@ -640,6 +688,32 @@ data-bs-toggle="dropdown" aria-expanded="false">
       this.showPending = false;
       this.show();
     }
+  }
+  /**
+   * ادامه‌ی dispose معوق، وقتی انیمیشن پاپ‌آور/مدال تمام شده یا لغو شده است.
+   * مدال باز ابتدا با چرخه‌ی عادی Bootstrap بسته می‌شود تا کلاس modal-open، padding و overflow روی body
+   * و backdrop آن برداشته شوند؛ dispose بعد از hidden کامل می‌شود
+   */
+  private settleDispose(): void {
+    if (this.bsModal != null && (this.phase === 'shown' || this.phase === 'showing')) {
+      if (this.phase === 'shown') {
+        const modal = this.bsModal;
+        queueMicrotask(() => {
+          if (this.disposeWhenSettled && this.bsModal === modal && this.phase === 'shown') modal.hide();
+        });
+      }
+      return;
+    }
+    this.disposeWhenSettled = false;
+    if (MdsPersianDateTimePicker.settlingInstances.get(this.element) === this)
+      MdsPersianDateTimePicker.settlingInstances.delete(this.element);
+    this.teardownBootstrap();
+    this.finishDispose();
+    // بعد از پایان dispatch همین رویداد، تا شنونده‌های نمونه‌ی بعدی رویداد پاپ‌آور قبلی را نبینند
+    const afterDispose = this.afterDispose;
+    this.afterDispose = null;
+    if (afterDispose != null)
+      queueMicrotask(afterDispose);
   }
   private dialogHideEvent = (): void => {
     this.hide();
@@ -1101,31 +1175,22 @@ data-bs-toggle="dropdown" aria-expanded="false">
   private static setSelectedData(setting: MdsPersianDateTimePickerSetting): void {
     const targetTextElement = setting.targetTextSelector ? document.querySelector(setting.targetTextSelector) : undefined;
     const targetDateElement = setting.targetDateSelector ? document.querySelector(setting.targetDateSelector) : undefined;
-    const changeEvent = new Event('change');
-    if (targetTextElement != undefined) {
-      const dateTimeTextFormat = this.getSelectedDateTimeTextFormatted(setting);
-      switch (targetTextElement.tagName.toLowerCase()) {
-        case 'input':
-          (<any>targetTextElement).value = dateTimeTextFormat;
-          break;
-        default:
-          targetTextElement.innerHTML = dateTimeTextFormat;
-          break;
-      }
-      targetTextElement.dispatchEvent(changeEvent);
-    }
-    if (targetDateElement != undefined) {
-      const dateTimeFormat = this.toEnglishNumber(this.getSelectedDateFormatted(setting));
-      switch (targetDateElement.tagName.toLowerCase()) {
-        case 'input':
-          (<any>targetDateElement).value = dateTimeFormat;
-          break;
-        default:
-          targetDateElement.innerHTML = dateTimeFormat;
-          break;
-      }
-      targetDateElement.dispatchEvent(changeEvent);
-    }
+    // رویداد change فقط وقتی مقدار واقعا عوض شده است ارسال می‌شود؛ قبلا هر بار ساخته شدن دوباره‌ی تقویم
+    // (مثلا updateOptions) یا ثبت دوباره‌ی همان ساعت هم change می‌فرستاد
+    const setValue = (targetElement: Element, value: string): void => {
+      const isInput = targetElement.tagName.toLowerCase() == 'input';
+      const previousValue = isInput ? (<any>targetElement).value : targetElement.innerHTML;
+      if (isInput)
+        (<any>targetElement).value = value;
+      else
+        targetElement.innerHTML = value;
+      if (previousValue !== (isInput ? (<any>targetElement).value : targetElement.innerHTML))
+        targetElement.dispatchEvent(new Event('change'));
+    };
+    if (targetTextElement != undefined)
+      setValue(targetTextElement, this.getSelectedDateTimeTextFormatted(setting));
+    if (targetDateElement != undefined)
+      setValue(targetDateElement, this.toEnglishNumber(this.getSelectedDateFormatted(setting)));
   }
   private getPopover(element: Element): Element | null {
     let popoverId = element.getAttribute('aria-describedby');
@@ -1145,7 +1210,8 @@ data-bs-toggle="dropdown" aria-expanded="false">
       tempDiv.innerHTML = modalHtml;
       tempDiv.querySelector('[data-mds-dtp-title] .modal-title')!.innerHTML = title;
       tempDiv.querySelector('[data-name="mds-dtp-body"]')!.innerHTML = datePickerBodyHtml;
-      document.querySelector('body')!.appendChild(tempDiv);
+      // خود مدال (بدون div واسط) به body اضافه می‌شود تا با dispose چیزی از آن در صفحه نماند
+      document.querySelector('body')!.appendChild(tempDiv.firstElementChild!);
     } else {
       prevModalElement.querySelector('[data-mds-dtp-title] .modal-title')!.innerHTML = title;
       prevModalElement.querySelector('[data-name="mds-dtp-body"]')!.innerHTML = datePickerBodyHtml;
@@ -1879,17 +1945,24 @@ data-bs-toggle="dropdown" aria-expanded="false">
       }
       if (this.contentTimer !== undefined)
         clearTimeout(this.contentTimer);
-      this.contentTimer = setTimeout(() => {
+      const setContent = (): void => {
         this.contentTimer = undefined;
-        if (popover !== this.bsPopover) return;
+        if (popover !== this.bsPopover || this.disposed) return;
         // تقویمی که بعد از باز شدن بسته می‌شود، محتوایش را در رویداد hidden تازه می‌کند؛ setContent روی
         // پاپ‌آور در حال باز شدن آن را دوباره show می‌کند
         if (this.hidePending) return;
+        // setContent در میانه‌ی باز شدن، پاپ‌آور را دوباره show می‌کند و callback پایان انیمیشن قبلی هم بعدا
+        // اجرا می‌شود (حتی اگر پاپ‌آور تا آن موقع dispose شده باشد)؛ پس تا پایان باز شدن صبر می‌کنیم
+        if (this.phase === 'showing') {
+          this.contentTimer = setTimeout(setContent, 100);
+          return;
+        }
         popover.setContent({
           '.popover-header': dtpInlineHeader,
           '.popover-body': calendarHtml
         });
-      }, 100);
+      };
+      this.contentTimer = setTimeout(setContent, 100);
       return;
     }
     let containerElement = element.closest('[data-name="mds-dtp-body"]');
@@ -2180,7 +2253,6 @@ data-bs-toggle="dropdown" aria-expanded="false">
     if (!instance) return;
     const setting = instance.setting;
     this.hideYearsBox(element, setting);
-    this.getPickerContainer()?.addEventListener('keydown', this.keydownEvent);
     this.enableEvents();
   }
   private popoverOrModalShownEvent = (e: Event): void => {
@@ -2237,18 +2309,35 @@ data-bs-toggle="dropdown" aria-expanded="false">
       document.addEventListener('click', this.selectCorrectClickEvent, false);
       document.documentElement.addEventListener('click', this.hidePopoverEvent, true);
     }
+    // در رویداد show پاپ‌آور هنوز ساخته نشده و container پیدا نمی‌شود؛ در inserted و shown ثبت می‌شوند.
+    // اگر Bootstrap پاپ‌آور را با محتوای تازه دوباره بسازد (setContent)، شنونده‌ها از پاپ‌آور قبلی برداشته می‌شوند
     const container = this.getPickerContainer();
-    container?.querySelectorAll('[data-mds-dtp-time]').forEach(e => this.attachTimeInputEvents(e));
-    container?.querySelectorAll('[data-day]').forEach(e => e.addEventListener('mouseenter', this.hoverOnDays, true));
+    if (container == null) return;
+    if (this.eventsContainer != null && this.eventsContainer !== container)
+      this.detachContainerEvents(this.eventsContainer);
+    this.eventsContainer = container;
+    container.querySelectorAll('[data-mds-dtp-time]').forEach(e => this.attachTimeInputEvents(e));
+    container.querySelectorAll('[data-day]').forEach(e => e.addEventListener('mouseenter', this.hoverOnDays, true));
+    if (container !== this.element)
+      container.addEventListener('keydown', this.keydownEvent);
+  }
+  private detachContainerEvents(container: Element): void {
+    // فقط تکس‌باکس‌های ساعت همین تقویم؛ قبلا ماسک ساعت تقویم‌های inLine دیگر هم برداشته می‌شد
+    container.querySelectorAll('[data-mds-dtp-time]').forEach(e => this.detachTimeInputEvents(e));
+    container.querySelectorAll('[data-day]').forEach(e => e.removeEventListener('mouseenter', this.hoverOnDays, true));
+    if (container !== this.element)
+      container.removeEventListener('keydown', this.keydownEvent);
   }
   private disableEvents(): void {
     this.documentEventsEnabled = false;
     document.removeEventListener('click', this.selectCorrectClickEvent, false);
     document.documentElement.removeEventListener('click', this.hidePopoverEvent, true);
-    // فقط تکس‌باکس‌های ساعت همین تقویم؛ قبلا ماسک ساعت تقویم‌های inLine دیگر هم برداشته می‌شد
-    const container = this.getPickerContainer();
-    container?.querySelectorAll('[data-mds-dtp-time]').forEach(e => this.detachTimeInputEvents(e));
-    container?.querySelectorAll('[data-day]').forEach(e => e.removeEventListener('mouseenter', this.hoverOnDays, true));
+    // از المانی که شنونده‌ها روی آن ثبت شده‌اند برداشته می‌شوند، نه از getPickerContainer(): در رویداد hidden
+    // پاپ‌آور، Bootstrap ویژگی aria-describedby را حذف کرده است
+    const container = this.eventsContainer ?? this.getPickerContainer();
+    this.eventsContainer = null;
+    if (container != null)
+      this.detachContainerEvents(container);
     if (this.inLineTimer !== undefined) {
       clearTimeout(this.inLineTimer);
       this.inLineTimer = undefined;
@@ -2352,7 +2441,7 @@ data-bs-toggle="dropdown" aria-expanded="false">
    * مخفی یا نمایش تقویم
    */
   toggle(): void {
-    if (this.bsPopover == null) return;
+    if (this.bsPopover == null && this.bsModal == null) return;
     if (this.phase === 'showing' || this.phase === 'shown')
       this.hide();
     else
@@ -2404,20 +2493,27 @@ data-bs-toggle="dropdown" aria-expanded="false">
       clearTimeout(this.rebuildTimer);
       this.rebuildTimer = undefined;
     }
+    if (this.contentTimer !== undefined) {
+      clearTimeout(this.contentTimer);
+      this.contentTimer = undefined;
+    }
     this.rebuildPending = false;
     this.showPending = false;
     this.hidePending = false;
     MdsPersianDateTimePickerData.remove(this.guid);
     this.element.removeEventListener('keydown', this.keydownEvent);
-    if (this.phase === 'showing' || this.phase === 'hiding') {
-      // اینستنس بوت استرپ بعد از پایان انیمیشن (رویداد shown یا hidden) از بین می‌رود
+    this.removeElementAttributes();
+    if (this.phase === 'showing' || this.phase === 'hiding' || (this.phase === 'shown' && this.bsModal != null)) {
+      // اینستنس بوت استرپ در میانه‌ی انیمیشن از بین نمی‌رود و مدال باز اول بسته می‌شود؛ رجوع به settleDispose().
+      // اگر رویداد hide مدال لغو شود، dispose تا بسته شدن واقعی مدال (رویداد hidden) به تعویق می‌افتد
       this.disposeWhenSettled = true;
+      MdsPersianDateTimePicker.settlingInstances.set(this.element, this);
       this.disableEvents();
-      this.removeElementAttributes();
+      if (this.phase === 'shown')
+        this.settleDispose();
       return;
     }
     this.teardownBootstrap();
-    this.removeElementAttributes();
     this.finishDispose();
   }
   private removeElementAttributes(): void {
@@ -3031,16 +3127,18 @@ export class MdsPersianTimePicker {
   }
   private commitTimeValue(value: string): void {
     if (this.setting.disabled) return;
+    // ماسک ساعت، مقدار را با تایپ رقم چهارم و دوباره در blur ثبت می‌کند؛ onChange فقط برای مقدار تازه صدا زده می‌شود
+    const changed = value !== MdsPersianTimePicker.formatValue(this.setting.value);
     if (value === '') {
       this.setting.value = null;
-      this.setting.onChange(null);
+      if (changed) this.setting.onChange(null);
       return;
     }
     if (!MdsPersianDateTimePicker.isValidHourMinute(value)) return;
     this.setting.value = value;
     const hour = Number(value.substr(0, 2));
     const minute = Number(value.substr(3, 2));
-    this.setting.onChange(hour * 100 + minute);
+    if (changed) this.setting.onChange(hour * 100 + minute);
     if (this.setting.groupId)
       MdsPersianTimePicker.getLinkedDatePickerInstance(this.setting.groupId)?.setTime(hour, minute);
   }
